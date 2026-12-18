@@ -3,6 +3,7 @@ package io.kestra.plugin.opentofu.cli;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +15,7 @@ import io.kestra.core.queues.QueueFactoryInterface;
 import io.kestra.core.queues.QueueInterface;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.runners.RunContextFactory;
+import io.kestra.core.serializers.JacksonMapper;
 import io.kestra.core.utils.IdUtils;
 import io.kestra.core.utils.TestsUtils;
 import io.kestra.plugin.scripts.exec.scripts.models.ScriptOutput;
@@ -95,9 +97,8 @@ class OpenTofuCLITest {
 
         // outputs.sh parses the layout of `tofu output -json`, the pinned tag shows whether a failure comes from a change in latest
         for (var image : List.of("ghcr.io/opentofu/opentofu", "ghcr.io/opentofu/opentofu:1.6.0")) {
-            var task = task("tofu init -input=false", "tofu apply -auto-approve -input=false -no-color", "tofu output -raw name")
-                .containerImage(Property.ofValue(image))
-                .inputFiles(Map.of("main.tf", """
+            var task = task(
+                builder -> builder.containerImage(Property.ofValue(image)).inputFiles(Map.of("main.tf", """
                     output "name" { value = "kestra" }
                     output "ips" { value = ["10.0.0.1", "10.0.0.2"] }
                     output "tags" { value = { env = "prod", sizes = [1, 2] } }
@@ -110,8 +111,9 @@ class OpenTofuCLITest {
                       value     = { key = "TOPSECRET2", list = ["TOPSECRET3"] }
                       sensitive = true
                     }
-                    """))
-                .build();
+                    """)),
+                "tofu init -input=false", "tofu apply -auto-approve -input=false -no-color", "tofu output -raw name"
+            );
             var runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
 
             var output = task.run(runContext);
@@ -136,9 +138,10 @@ class OpenTofuCLITest {
 
     @Test
     void exposesOutputsWhenCommandsChangeTheShellState() throws Exception {
-        var task = task("cd sub", "out=plan.txt", "tofu init -input=false", "tofu apply -auto-approve -input=false")
-            .inputFiles(Map.of("sub/main.tf", "output \"name\" { value = \"kestra\" }"))
-            .build();
+        var task = task(
+            builder -> builder.inputFiles(Map.of("sub/main.tf", "output \"name\" { value = \"kestra\" }")),
+            "cd sub", "out=plan.txt", "tofu init -input=false", "tofu apply -auto-approve -input=false"
+        );
 
         var output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
 
@@ -147,7 +150,7 @@ class OpenTofuCLITest {
 
     @Test
     void returnsEmptyOutputsWithoutState() throws Exception {
-        var task = task("tofu version").build();
+        var task = task("tofu version");
 
         var output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
 
@@ -156,15 +159,30 @@ class OpenTofuCLITest {
     }
 
     @Test
-    void leavesCustomInterpretersUnchanged() throws Exception {
-        var task = task("echo '::{\"outputs\":{\"argumentCount\":'$#'}}::'")
-            .interpreter(Property.ofValue(List.of("/bin/sh", "-e", "-c")))
-            .build();
+    void doesNotReadOutputsByDefault() throws Exception {
+        var task = task(
+            builder -> builder.fetchOutputs(Property.ofValue(false)).inputFiles(Map.of("main.tf", "output \"name\" { value = \"kestra\" }")),
+            "tofu init -input=false", "tofu apply -auto-approve -input=false"
+        );
 
         var output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
 
-        assertThat(output.getVars(), is(Map.of("argumentCount", 0)));
+        assertThat(output.getExitCode(), is(0));
         assertThat(output.getOutputs(), is(anEmptyMap()));
+    }
+
+    @Test
+    void rendersBeforeCommandsOnceWithRunnerVariables() throws Exception {
+        var beforeCommands = JacksonMapper.ofJson().writeValueAsString(List.of("cd {{ workingDir }}", "kestra_raw='{% raw %}{{ notAVariable }}{% endraw %}'"));
+        var task = task(
+            // an expression, as from YAML: ofValue would skip rendering
+            builder -> builder.beforeCommands(Property.ofExpression(beforeCommands)),
+            "echo \"::{\\\"outputs\\\":{\\\"raw\\\":\\\"$kestra_raw\\\"}}::\""
+        );
+
+        var output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
+
+        assertThat(output.getVars(), is(Map.of("raw", "{{ notAVariable }}")));
     }
 
     @Test
@@ -174,7 +192,7 @@ class OpenTofuCLITest {
             "{\"s\":{\"sensitive\":true,\"type\":\"string\",\"value\":\"TOPSECRET\"}}",
             "{\n    \"s\": {\n        \"sensitive\": true,\n        \"type\": \"string\",\n        \"value\": \"TOPSECRET\"\n    }\n}"
         )) {
-            var task = task("tofu() { printf '%%b' '%s'; }".formatted(json)).build();
+            var task = task("tofu() { printf '%%b' '%s'; }".formatted(json));
 
             var output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
 
@@ -185,18 +203,23 @@ class OpenTofuCLITest {
 
     @Test
     void failsWhenTheLastCommandFailsWithoutFailFast() throws Exception {
-        var task = task("tofu version", "tofu thiscommanddoesnotexist")
-            .failFast(Property.ofValue(false))
-            .build();
+        var task = task(builder -> builder.failFast(Property.ofValue(false)), "tofu version", "tofu thiscommanddoesnotexist");
         var runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
 
         assertThrows(RunnableTaskException.class, () -> task.run(runContext));
     }
 
-    private static OpenTofuCLI.OpenTofuCLIBuilder<?, ?> task(String... commands) {
-        return OpenTofuCLI.builder()
+    private static OpenTofuCLI task(String... commands) {
+        return task(builder -> {}, commands);
+    }
+
+    private static OpenTofuCLI task(Consumer<OpenTofuCLI.OpenTofuCLIBuilder<?, ?>> customizer, String... commands) {
+        var builder = OpenTofuCLI.builder()
             .id(IdUtils.create())
             .type(OpenTofuCLI.class.getName())
+            .fetchOutputs(Property.ofValue(true))
             .commands(Property.ofValue(List.of(commands)));
+        customizer.accept(builder);
+        return builder.build();
     }
 }

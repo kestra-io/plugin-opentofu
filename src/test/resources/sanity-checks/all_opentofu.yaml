@@ -4,6 +4,7 @@ namespace: sanitychecks.plugin-opentofu
 tasks:
   - id: opentofu
     type: io.kestra.plugin.opentofu.cli.OpenTofuCLI
+    fetchOutputs: true
     beforeCommands:
       - tofu init -input=false
     inputFiles:

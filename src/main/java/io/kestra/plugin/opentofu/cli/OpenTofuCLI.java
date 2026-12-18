@@ -2,6 +2,7 @@ package io.kestra.plugin.opentofu.cli;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,8 +33,7 @@ import io.kestra.core.models.annotations.PluginProperty;
     title = "Run OpenTofu CLI commands in Docker",
     description = """
         Executes OpenTofu commands inside the task runner container. Defaults to the `ghcr.io/opentofu/opentofu` image. For production use, configure a remote state backend such as S3, GCS, or Terraform Cloud.
-        After the commands succeed, the OpenTofu outputs are available as `{{ outputs.<task>.outputs.<name> }}`, with lists and maps kept typed. Sensitive outputs are replaced by `(sensitive value)` inside the container, their value never reaches the logs or the internal storage.
-        Outputs are read with `tofu output -json` from the working directory the commands ended in, so a plan-only run returns the last applied values. This reads the state once more, from the remote backend when one is configured. They are not exposed when the commands use `-chdir` or when a custom `interpreter` is set.
+        Set `fetchOutputs: true` to expose the OpenTofu outputs as `{{ outputs.<task>.outputs.<name> }}` after the commands succeed.
         """
 )
 @Plugin(
@@ -84,6 +84,7 @@ import io.kestra.core.models.annotations.PluginProperty;
                 tasks:
                   - id: opentofu
                     type: io.kestra.plugin.opentofu.cli.OpenTofuCLI
+                    fetchOutputs: true
                     inputFiles:
                       main.tf: |
                         output "instance_count" {
@@ -141,7 +142,6 @@ import io.kestra.core.models.annotations.PluginProperty;
 )
 public class OpenTofuCLI extends AbstractExecScript implements RunnableTask<OpenTofuCLI.Output> {
     private static final String DEFAULT_IMAGE = "ghcr.io/opentofu/opentofu";
-    private static final List<String> DEFAULT_INTERPRETER = List.of("/bin/sh", "-c");
     private static final String OUTPUTS_SCRIPT = "outputs.sh";
     // Must match the key printed by outputs.sh
     private static final String OUTPUTS_KEY = "kestraOpenTofuOutputs";
@@ -171,22 +171,40 @@ public class OpenTofuCLI extends AbstractExecScript implements RunnableTask<Open
         return builder.build();
     }
 
+    @Schema(
+        title = "Expose the OpenTofu outputs as task outputs",
+        description = """
+            When `true`, the outputs are read with `tofu output -json` after the commands succeed and returned in `outputs`, with lists and maps kept typed. Sensitive outputs are replaced by `(sensitive value)` inside the container, their value never reaches the logs or the internal storage.
+            Outputs are read from the working directory the commands ended in, so a plan-only run returns the last applied values, and commands using `-chdir` return none. This reads the state once more, from the remote backend when one is configured. Needs a POSIX shell `interpreter`, as the default `/bin/sh -c`.
+            """
+    )
+    @Builder.Default
+    @PluginProperty(group = "main")
+    private Property<Boolean> fetchOutputs = Property.ofValue(false);
+
     @Override
     public Output run(RunContext runContext) throws Exception {
-        var rInterpreter = runContext.render(this.interpreter).asList(String.class);
-        // outputs.sh is a shell script, commands for any other interpreter run unchanged
-        var shouldReadOutputs = DEFAULT_INTERPRETER.equals(rInterpreter);
-
-        var scriptOutput = this.commands(runContext)
-            .withInterpreter(shouldReadOutputs ? Property.ofValue(outputsInterpreter()) : this.interpreter)
-            .withBeforeCommands(beforeCommands)
+        var rFetchOutputs = runContext.render(this.fetchOutputs).as(Boolean.class).orElse(false);
+        var commandsWrapper = this.commands(runContext)
+            .withInterpreter(this.interpreter)
             .withBeforeCommandsWithOptions(true)
-            .withCommands(commands)
-            .run();
+            .withCommands(this.commands);
+
+        if (rFetchOutputs) {
+            var beforeCommandsWithOutputs = new ArrayList<String>();
+            beforeCommandsWithOutputs.add(outputsScript());
+            beforeCommandsWithOutputs.addAll(commandsWrapper.renderCommands(runContext, this.beforeCommands));
+            // ofValue is not rendered again: the script stays out of Pebble and the user's commands are rendered once
+            commandsWrapper = commandsWrapper.withBeforeCommands(Property.ofValue(beforeCommandsWithOutputs));
+        } else {
+            commandsWrapper = commandsWrapper.withBeforeCommands(this.beforeCommands);
+        }
+
+        var scriptOutput = commandsWrapper.run();
 
         var vars = new HashMap<>(scriptOutput.getVars());
         var outputs = vars.remove(OUTPUTS_KEY);
-        if (shouldReadOutputs && outputs == null) {
+        if (rFetchOutputs && outputs == null) {
             runContext.logger().warn("OpenTofu outputs could not be read, `outputs` is empty. Add `tofu output` as the last command to see the error.");
         }
 
@@ -201,10 +219,9 @@ public class OpenTofuCLI extends AbstractExecScript implements RunnableTask<Open
             .build();
     }
 
-    // The trailing /bin/sh is $0, the commands are appended after it as $1
-    private static List<String> outputsInterpreter() throws IOException {
+    private static String outputsScript() throws IOException {
         try (var script = OpenTofuCLI.class.getResourceAsStream(OUTPUTS_SCRIPT)) {
-            return List.of("/bin/sh", "-c", new String(script.readAllBytes(), StandardCharsets.UTF_8), "/bin/sh");
+            return new String(script.readAllBytes(), StandardCharsets.UTF_8);
         }
     }
 
@@ -216,7 +233,7 @@ public class OpenTofuCLI extends AbstractExecScript implements RunnableTask<Open
             description = """
                 Values keep their OpenTofu type (string, number, boolean, list, map). Sensitive outputs are replaced by `(sensitive value)`.
                 Only outputs OpenTofu marks sensitive are redacted: declare a variable fed from `secret()` with `sensitive = true`, or mark the output `sensitive`, so its value is not stored in clear.
-                Empty if there is no OpenTofu state in the directory the commands ended in, if the commands use `-chdir`, or if a custom `interpreter` is set.
+                Empty unless `fetchOutputs` is `true`, or if there is no OpenTofu state in the directory the commands ended in.
                 """
         )
         @NotNull
