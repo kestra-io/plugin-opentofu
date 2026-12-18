@@ -9,3 +9,5 @@ Run OpenTofu CLI commands — init, plan, apply, destroy, and more — from Kest
 ## Tasks
 
 `cli.OpenTofuCLI` runs one or more OpenTofu CLI commands set in `commands` (e.g. `tofu init`, `tofu plan`, `tofu apply -auto-approve`). Use `beforeCommands` for setup steps. Pass Terraform variable files, backend configs, or provider credentials via `inputFiles` or pull them from [namespace files](https://kestra.io/docs/concepts/namespace-files). Pass credentials and secrets as environment variables via `env` — store sensitive values in [secrets](https://kestra.io/docs/concepts/secret). Set connection and runner properties on each task.
+
+After the commands succeed, every OpenTofu output is available as `{{ outputs.<task_id>.outputs.<output_name> }}` with lists and maps kept typed, and sensitive outputs are replaced by `(sensitive value)`. Outputs are not read when the commands use `-chdir` (use `cd` instead) or when a custom `interpreter` is set.
