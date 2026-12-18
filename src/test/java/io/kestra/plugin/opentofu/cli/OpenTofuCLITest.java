@@ -85,7 +85,7 @@ class OpenTofuCLITest {
 
     @Test
     void exposesTypedOutputsAndRedactsSensitiveOnes() throws Exception {
-        List<LogEntry> logs = new CopyOnWriteArrayList<>();
+        var logs = new CopyOnWriteArrayList<LogEntry>();
         TestsUtils.receive(logQueue, either ->
         {
             if (either.isLeft()) {
@@ -93,39 +93,44 @@ class OpenTofuCLITest {
             }
         });
 
-        var task = task("tofu init -input=false", "tofu apply -auto-approve -input=false -no-color", "tofu output -raw name")
-            .inputFiles(Map.of("main.tf", """
-                output "name" { value = "kestra" }
-                output "ips" { value = ["10.0.0.1", "10.0.0.2"] }
-                output "tags" { value = { env = "prod", sizes = [1, 2] } }
-                output "large" { value = join(",", [for i in range(1000) : "0123456789012345678901234567890123456789"]) }
-                output "password" {
-                  value     = "TOPSECRET1"
-                  sensitive = true
-                }
-                output "credentials" {
-                  value     = { key = "TOPSECRET2", list = ["TOPSECRET3"] }
-                  sensitive = true
-                }
-                """))
-            .build();
-        RunContext runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+        // outputs.sh parses the layout of `tofu output -json`, the pinned tag shows whether a failure comes from a change in latest
+        for (var image : List.of("ghcr.io/opentofu/opentofu", "ghcr.io/opentofu/opentofu:1.6.0")) {
+            var task = task("tofu init -input=false", "tofu apply -auto-approve -input=false -no-color", "tofu output -raw name")
+                .containerImage(Property.ofValue(image))
+                .inputFiles(Map.of("main.tf", """
+                    output "name" { value = "kestra" }
+                    output "ips" { value = ["10.0.0.1", "10.0.0.2"] }
+                    output "tags" { value = { env = "prod", sizes = [1, 2] } }
+                    output "large" { value = join(",", [for i in range(1000) : "0123456789012345678901234567890123456789"]) }
+                    output "password" {
+                      value     = "TOPSECRET1"
+                      sensitive = true
+                    }
+                    output "credentials" {
+                      value     = { key = "TOPSECRET2", list = ["TOPSECRET3"] }
+                      sensitive = true
+                    }
+                    """))
+                .build();
+            var runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
 
-        OpenTofuCLI.Output output = task.run(runContext);
+            var output = task.run(runContext);
 
-        assertThat(output.getExitCode(), is(0));
-        assertThat(output.getOutputs().get("name"), is("kestra"));
-        assertThat(output.getOutputs().get("ips"), is(List.of("10.0.0.1", "10.0.0.2")));
-        assertThat(output.getOutputs().get("tags"), is(Map.of("env", "prod", "sizes", List.of(1, 2))));
-        assertThat(((String) output.getOutputs().get("large")).split(",").length, is(1000));
-        assertThat(output.getOutputs().get("password"), is("(sensitive value)"));
-        assertThat(output.getOutputs().get("credentials"), is("(sensitive value)"));
-        assertThat(output.getVars(), is(anEmptyMap()));
-        assertThat(String.valueOf(output.getOutputs()), not(containsString("TOPSECRET")));
+            assertThat(output.getExitCode(), is(0));
+            assertThat(output.getOutputs().get("name"), is("kestra"));
+            assertThat(output.getOutputs().get("ips"), is(List.of("10.0.0.1", "10.0.0.2")));
+            assertThat(output.getOutputs().get("tags"), is(Map.of("env", "prod", "sizes", List.of(1, 2))));
+            assertThat(((String) output.getOutputs().get("large")).split(",").length, is(1000));
+            assertThat(output.getOutputs().get("password"), is("(sensitive value)"));
+            assertThat(output.getOutputs().get("credentials"), is("(sensitive value)"));
+            assertThat(output.getVars(), is(anEmptyMap()));
+            assertThat(String.valueOf(output.getOutputs()), not(containsString("TOPSECRET")));
 
-        // logged after the outputs are printed, so a leak would already be in the queue
-        runContext.logger().info("done-marker");
-        TestsUtils.awaitLog(logs, log -> log.getMessage().contains("done-marker"));
+            // logged after the outputs are printed, so a leak would already be in the queue
+            runContext.logger().info("done-marker {}", image);
+            TestsUtils.awaitLog(logs, log -> log.getMessage().contains("done-marker %s".formatted(image)));
+        }
+
         assertThat(logs.stream().map(LogEntry::getMessage).toList().toString(), not(containsString("TOPSECRET")));
     }
 
@@ -135,7 +140,7 @@ class OpenTofuCLITest {
             .inputFiles(Map.of("sub/main.tf", "output \"name\" { value = \"kestra\" }"))
             .build();
 
-        OpenTofuCLI.Output output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
+        var output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
 
         assertThat(output.getOutputs().get("name"), is("kestra"));
     }
@@ -144,7 +149,7 @@ class OpenTofuCLITest {
     void returnsEmptyOutputsWithoutState() throws Exception {
         var task = task("tofu version").build();
 
-        OpenTofuCLI.Output output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
+        var output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
 
         assertThat(output.getExitCode(), is(0));
         assertThat(output.getOutputs(), is(anEmptyMap()));
@@ -156,7 +161,7 @@ class OpenTofuCLITest {
             .interpreter(Property.ofValue(List.of("/bin/sh", "-e", "-c")))
             .build();
 
-        OpenTofuCLI.Output output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
+        var output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
 
         assertThat(output.getVars(), is(Map.of("argumentCount", 0)));
         assertThat(output.getOutputs(), is(anEmptyMap()));
@@ -165,13 +170,13 @@ class OpenTofuCLITest {
     @Test
     void doesNotLeakOutputsInAnUnexpectedLayout() throws Exception {
         // shell functions defined by the commands shadow the binary, so the layout is under our control
-        for (String json : List.of(
+        for (var json : List.of(
             "{\"s\":{\"sensitive\":true,\"type\":\"string\",\"value\":\"TOPSECRET\"}}",
             "{\n    \"s\": {\n        \"sensitive\": true,\n        \"type\": \"string\",\n        \"value\": \"TOPSECRET\"\n    }\n}"
         )) {
-            var task = task("tofu() { printf '%b' '" + json + "'; }").build();
+            var task = task("tofu() { printf '%%b' '%s'; }".formatted(json)).build();
 
-            OpenTofuCLI.Output output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
+            var output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
 
             assertThat(output.getExitCode(), is(0));
             assertThat(output.getOutputs(), is(anEmptyMap()));
@@ -183,7 +188,7 @@ class OpenTofuCLITest {
         var task = task("tofu version", "tofu thiscommanddoesnotexist")
             .failFast(Property.ofValue(false))
             .build();
-        RunContext runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+        var runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
 
         assertThrows(RunnableTaskException.class, () -> task.run(runContext));
     }

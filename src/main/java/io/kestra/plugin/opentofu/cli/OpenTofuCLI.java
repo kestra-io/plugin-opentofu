@@ -33,7 +33,7 @@ import io.kestra.core.models.annotations.PluginProperty;
     description = """
         Executes OpenTofu commands inside the task runner container. Defaults to the `ghcr.io/opentofu/opentofu` image. For production use, configure a remote state backend such as S3, GCS, or Terraform Cloud.
         After the commands succeed, the OpenTofu outputs are available as `{{ outputs.<task>.outputs.<name> }}`, with lists and maps kept typed. Sensitive outputs are replaced by `(sensitive value)` inside the container, their value never reaches the logs or the internal storage.
-        Outputs are read with `tofu output -json` from the working directory the commands ended in, so a plan-only run returns the last applied values. They are not exposed when the commands use `-chdir` or when a custom `interpreter` is set.
+        Outputs are read with `tofu output -json` from the working directory the commands ended in, so a plan-only run returns the last applied values. This reads the state once more, from the remote backend when one is configured. They are not exposed when the commands use `-chdir` or when a custom `interpreter` is set.
         """
 )
 @Plugin(
@@ -215,6 +215,7 @@ public class OpenTofuCLI extends AbstractExecScript implements RunnableTask<Open
             title = "The OpenTofu outputs, by name",
             description = """
                 Values keep their OpenTofu type (string, number, boolean, list, map). Sensitive outputs are replaced by `(sensitive value)`.
+                Only outputs OpenTofu marks sensitive are redacted: declare a variable fed from `secret()` with `sensitive = true`, or mark the output `sensitive`, so its value is not stored in clear.
                 Empty if there is no OpenTofu state in the directory the commands ended in, if the commands use `-chdir`, or if a custom `interpreter` is set.
                 """
         )
