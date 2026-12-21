@@ -4,6 +4,7 @@ namespace: sanitychecks.plugin-opentofu
 tasks:
   - id: opentofu
     type: io.kestra.plugin.opentofu.cli.OpenTofuCLI
+    fetchOutputs: true
     beforeCommands:
       - tofu init -input=false
     inputFiles:
@@ -26,11 +27,13 @@ tasks:
     commands:
       - tofu validate -no-color > validate.txt
       - tofu plan -input=false -lock=false -no-color > plan.txt
+      - tofu apply -auto-approve -input=false -no-color
 
   - id: assert
     type: io.kestra.plugin.core.execution.Assert
     conditions:
       - "{{ outputs.opentofu.exitCode == 0 }}"
+      - "{{ outputs.opentofu.outputs.message == 'HELLO FROM KESTRA' }}"
       - "{{ outputs.opentofu.outputFiles['validate.txt'] is not null }}"
       - "{{ outputs.opentofu.outputFiles['plan.txt'] is not null }}"
       - "{{ read(outputs.opentofu.outputFiles['validate.txt']) contains 'Success!' }}"
